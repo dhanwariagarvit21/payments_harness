@@ -1,1 +1,1 @@
-Next: pooled-pattern database (synthetic data generator + rarity check).
+Next: LLM item-vs-query match (llm_match.py, fake LLM for tests, fail-safe on errors).

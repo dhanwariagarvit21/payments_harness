@@ -85,3 +85,17 @@ def check_budget(req: PurchaseRequest) -> Signal:
     total = req.mandate.total_budget
     return Signal(name="budget_exceeded", triggered=spent + req.price > total, weight=1.0,
                   detail=f"spent {spent} + this {req.price} vs budget {total}")
+
+MIN_POOL_USERS = 50
+RARE_SHARE = 0.01
+
+
+def check_rarity(req: PurchaseRequest) -> Signal:
+    total = db.pool_user_count()
+    if total < MIN_POOL_USERS:
+        return Signal(name="rare_item", triggered=False, weight=0.0,
+                      detail="pool too small to judge")
+    buyers = db.pool_item_user_count(req.item)
+    share = buyers / total
+    return Signal(name="rare_item", triggered=share < RARE_SHARE, weight=0.5,
+                  detail=f"{buyers} of {total} pooled users ({share:.1%}) have bought '{req.item}'")

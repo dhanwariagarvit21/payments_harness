@@ -32,6 +32,13 @@ def init_db(reset: bool = False):
             id INTEGER PRIMARY KEY,
             mandate_id TEXT, request_id TEXT, decision TEXT
         )""")
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS pooled_purchases (
+            id INTEGER PRIMARY KEY,
+            user_id TEXT, item TEXT, category TEXT,
+            quantity INTEGER, perishable INTEGER,
+            price REAL, ts TEXT
+        )""")
     conn.commit()
     conn.close()
 
