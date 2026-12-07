@@ -1,2 +1,7 @@
 .venv/
 *.db
+.env
+.env.*
+__pycache__/
+.pytest_cache/
+*.db
