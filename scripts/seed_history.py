@@ -1,6 +1,7 @@
 from harness import db
 
 db.init_db(reset=True)
+db.add_authorised_pa("pa-demo")
 
 # (item, category, quantity, perishable, price, date)
 history = [

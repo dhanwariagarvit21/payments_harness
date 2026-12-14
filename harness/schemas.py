@@ -8,16 +8,17 @@ class Decision(str, Enum):
     REAUTH = "reauth"
     BLOCK = "block"
 
+
 class AllowedItem(BaseModel):
     name: str
     category: str
     quantity: int = Field(gt=0)
     max_unit_price: float = Field(gt=0)
 
+
 class Mandate(BaseModel):
-    """What the user authorized the agent to do."""
-    mandate_id: str = "default"
     user_id: str
+    mandate_id: str = "default"
     max_per_purchase: float
     total_budget: float
     allowed_categories: list[str]
@@ -25,33 +26,60 @@ class Mandate(BaseModel):
     allowed_items: list[AllowedItem] = Field(default_factory=list)
 
 
+class Payee(BaseModel):
+    merchant_id: str = ""
+    mcc: str = ""
+    pa_id: str = ""            
+    routing: str = ""          
+    is_marketplace: bool = False
+    seller_onboarded: bool | None = None
+
+
+class ChargeLine(BaseModel):
+    label: str
+    amount: float = Field(ge=0)
+
+
 class PurchaseRequest(BaseModel):
-    """What the agent sends to the harness."""
     request_id: str
     user_id: str
-    user_query: str        
+    user_query: str
     item: str
     category: str
     merchant: str
-    price: float = Field(gt=0)
-    quantity: int = Field(default=1, ge=1)
-    perishable: bool = Field(default=False)
-
+    price: float = Field(gt=0)           
+    quantity: int = Field(default=1, gt=0)
+    perishable: bool = False
     timestamp: datetime
     mandate: Mandate
+    payee: Payee
+    charges: list[ChargeLine] = Field(default_factory=list)
+    rail: str = "upi"                     
+    card_not_present: bool = True
+    small_ppi: bool = False
+    auth_factors: list[str] = Field(default_factory=list)
+    payment_kind: str = "ad_hoc"          
+    umn: str | None = None
+    pre_debit_notice_hours: float | None = None
+    cross_border: bool = False
+    cross_border_purpose: str | None = None
+    invoice_ref: str | None = None
+    device_trusted: bool | None = None
 
 
 class Signal(BaseModel):
-    """One check's result, e.g. 'duplicate purchase in 15 days'."""
     name: str
     triggered: bool
     weight: float
     detail: str
+    blocking: bool = False
+    citation: str = ""
 
 
 class DecisionResponse(BaseModel):
-    """What the harness sends back."""
     request_id: str
     decision: Decision
     reason: str
     signals: list[Signal]
+    directives: list[str] = []
+    clearance: str | None = None

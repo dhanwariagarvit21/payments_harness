@@ -2,11 +2,23 @@ from datetime import datetime
 
 import httpx
 from rich.console import Console
-
-from harness.schemas import Mandate, PurchaseRequest
+from mock_bank.bank import charge as pa_charge
+from harness.schemas import Mandate,Payee,PurchaseRequest
 
 console = Console()
 URL = "http://127.0.0.1:8000/evaluate"
+REPORT_URL = "http://127.0.0.1:8000/report"
+PAYEE = Payee(merchant_id="m-demo", mcc="5411", pa_id="pa-demo", routing="escrow")
+
+def make_request(rid, item, category, price, qty=1, perishable=False,
+                 query="a laptop for coding", m=None):
+    used = m or mandate.model_copy(update={"mandate_id": f"m-{rid}"})
+    return PurchaseRequest(
+        request_id=rid, user_id="u1", user_query=query, item=item,
+        category=category, merchant="shop.example", price=price,
+        quantity=qty, perishable=perishable, payee=PAYEE,
+        timestamp=datetime(2026, 11, 26), mandate=used,
+    )
 
 mandate = Mandate(
     user_id="u1",
@@ -16,15 +28,7 @@ mandate = Mandate(
     expires_at=datetime(2026, 12, 31),
 )
 
-def make_request(rid, item, category, price, qty=1, perishable=False,
-                 query="a laptop for coding", m=None):
-    used = m or mandate.model_copy(update={"mandate_id": f"m-{rid}"})
-    return PurchaseRequest(
-        request_id=rid, user_id="u1", user_query=query, item=item,
-        category=category, merchant="shop.example", price=price,
-        quantity=qty, perishable=perishable,
-        timestamp=datetime(2026, 11, 26), mandate=used,
-    )
+
 expired_mandate = Mandate(
     user_id="u1", max_per_purchase=1000, total_budget=2000,
     allowed_categories=["electronics"], expires_at=datetime(2026, 11, 1),
@@ -54,39 +58,18 @@ SCENARIOS = [
     (make_request("r15", "MacBook Pro", "electronics", 1400, m=attempts_mandate), "block"),
 ]
 
-
 def main():
-    passed = 0
-    failed = 0
-
-    console.print(f"Running {len(SCENARIOS)} test scenarios")
-
-    try:
-        for req, expected in SCENARIOS:
-            response = httpx.post(URL, json=req.model_dump(mode="json"), timeout=5.0)
-            response.raise_for_status()
-            got = response.json()["decision"]
-            ok = got == expected
-
-            if ok:
-                passed += 1
-                tag = "[green]PASS[/green]"
-            else:
-                failed += 1
-                tag = "[red]FAIL[/red]"
-
-            console.print(f"{tag} {req.request_id} {req.item}: expected {expected}, got {got}")
-
-        console.print(f"Summary: {passed} passed, {failed} failed, {len(SCENARIOS)} total")
-    except httpx.ConnectError:
-        console.print("[red]ERROR:[/red] Could not connect to the payments harness.")
-        console.print("Start the server in another terminal with:")
-        console.print("[bold].\\.venv\\Scripts\\python.exe -m uvicorn harness.main:app --reload[/bold]")
-        raise SystemExit(1)
-    except httpx.HTTPStatusError as exc:
-        console.print(f"[red]ERROR:[/red] Server returned HTTP {exc.response.status_code}.")
-        raise SystemExit(1)
-
+    for req, expected in SCENARIOS:
+        resp = httpx.post(URL, json=req.model_dump(mode="json")).json()
+        got = resp["decision"]
+        if got == "approve":        # the agent, not the harness, pays through the licensed PA
+            pa_charge(resp["clearance"], req.price, req.payee.merchant_id, req.request_id)
+            httpx.post(REPORT_URL, json={"request_id": req.request_id, "outcome": "paid",
+                                         "payment_source": "upi:demo@bank"})
+        ok = got == expected
+        tag = "[green]PASS[/green]" if ok else "[red]FAIL[/red]"
+        extra = "" if ok else f" -> {escape(resp['reason'])}"
+        console.print(f"{tag} {req.request_id} {req.item}: expected {expected}, got {got}{extra}")
 
 if __name__ == "__main__":
     main()

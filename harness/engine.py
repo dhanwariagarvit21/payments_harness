@@ -1,68 +1,83 @@
 from harness import db
 from harness.checks import (
-    check_budget, check_category, check_expiry,
-    check_frequency, check_new_item, check_price_limit,
-    check_quantity_drop, check_quantity_spike, check_rarity,
+    check_frequency, check_new_item, check_quantity_drop, check_quantity_spike, check_rarity,
 )
+from harness.citations import cite
 from harness.llm_match import check_item_match
 from harness.schemas import Decision, DecisionResponse, PurchaseRequest, Signal
+from harness.stages import STAGE1, STAGE2, STAGE3, STAGE4_COMPLIANCE, STAGE4_RISK
 from harness.textutil import tokens
-
-
-def check_allowed_item(req: PurchaseRequest) -> Signal:
-    allowed = req.mandate.allowed_items
-    if not allowed:
-        return Signal(name="item_not_in_mandate", triggered=False, weight=0.0,
-                      detail="mandate has no item list")
-
-    wanted = tokens(req.item)
-    for allowed_item in allowed:
-        if allowed_item.category == req.category and tokens(allowed_item.name) <= wanted:
-            unit = req.price / req.quantity
-            over = req.quantity > allowed_item.quantity or unit > allowed_item.max_unit_price
-            return Signal(
-                name="item_not_in_mandate",
-                triggered=over,
-                weight=1.0,
-                detail=(f"{req.quantity} at {unit:g} each vs mandate: up to "
-                        f"{allowed_item.quantity} at {allowed_item.max_unit_price:g} each"),
-            )
-
-    return Signal(name="item_not_in_mandate", triggered=True, weight=1.0,
-                  detail=f"'{req.item}' is not on the mandate's item list")
-
 
 REAUTH_THRESHOLD = 1.0
 MAX_FAILED_ATTEMPTS = 3
-CHECKS = [
-    check_price_limit, check_category, check_expiry, check_budget,
-    check_new_item, check_quantity_spike, check_quantity_drop, check_frequency,
-    check_rarity, check_item_match, check_allowed_item,
-]
+
+BEHAVIOR_CHECKS = [check_new_item, check_quantity_spike, check_quantity_drop,
+                   check_frequency, check_rarity]
+BEHAVIOR_SIGNALS = {"new_category", "new_item", "quantity_spike", "quantity_drop",
+                    "purchase_frequency", "rare_item"}
+
+
+def explicitness(req: PurchaseRequest) -> float:
+    """How much of this purchase the user already spelled out: 0 = nothing, 1 = all of it."""
+    for a in req.mandate.allowed_items:
+        if a.category == req.category and tokens(a.name) <= tokens(req.item):
+            within = req.quantity <= a.quantity and req.price / req.quantity <= a.max_unit_price
+            return 1.0 if within else 0.0
+    if tokens(req.item) and tokens(req.item) <= tokens(req.user_query):
+        return 0.5
+    return 0.0
+
+
+def _discount(s: Signal, k: float) -> Signal:
+    if k > 0 and s.triggered and s.name in BEHAVIOR_SIGNALS:
+        return s.model_copy(update={
+            "weight": s.weight * (1 - k),
+            "detail": f"{s.detail} [weight cut {k:.0%}: the user asked for this]"})
+    return s
+
+
+def _score(signals) -> float:
+    return sum(s.weight for s in signals if s.triggered)
+
+
+def _directives(req: PurchaseRequest, decision: Decision) -> list[str]:
+    """Instructions for the agent. The harness never sees device authentication or moves money."""
+    if decision == Decision.APPROVE:
+        d = [f"pay_only_via:{req.payee.pa_id}", "attach_clearance"]
+        if req.payment_kind == "ad_hoc":
+            d.append("step_up:device_auth")       # the agent gets this inside the PA's own flow
+        return d
+    if decision == Decision.REAUTH:
+        return ["ask_user_to_confirm"]
+    return ["stop"]
+
+
+def _respond(req, decision, reason, signals) -> DecisionResponse:
+    signals = [s.model_copy(update={"citation": cite(s.name)}) for s in signals]
+    return DecisionResponse(request_id=req.request_id, decision=decision, reason=reason,
+                            signals=signals, directives=_directives(req, decision))
 
 
 def decide(req: PurchaseRequest) -> DecisionResponse:
-    mandate_id = getattr(req.mandate, "mandate_id", "default")
-    failed = db.failed_attempts(mandate_id)
+    failed = db.failed_attempts(req.mandate.mandate_id)
     if failed >= MAX_FAILED_ATTEMPTS:
-        sig = Signal(name="too_many_attempts", triggered=True, weight=1.0,
-                     detail=f"{failed} failed attempts under mandate {mandate_id}")
-        return DecisionResponse(request_id=req.request_id, decision=Decision.BLOCK,
-                                reason=sig.detail, signals=[sig])
-    signals = [check(req) for check in CHECKS]
-    triggered = [s for s in signals if s.triggered]
-    score = sum(s.weight for s in triggered)
+        sig = Signal(name="too_many_attempts", triggered=True, weight=1.0, blocking=True,
+                     detail=f"{failed} failed attempts under mandate {req.mandate.mandate_id}")
+        return _respond(req, Decision.BLOCK, sig.detail, [sig])
 
-    if score >= REAUTH_THRESHOLD:
-        decision = Decision.REAUTH
-        reason = "; ".join(s.detail for s in triggered)
-    else:
-        decision = Decision.APPROVE
-        reason = "no signals triggered"
+    # Stages 1-3 and the cross-border part of 4: deterministic and cheap
+    signals = [check(req) for stage in (STAGE1, STAGE2, STAGE3, STAGE4_COMPLIANCE) for check in stage]
+    blockers = [s for s in signals if s.triggered and s.blocking]
+    if blockers:
+        return _respond(req, Decision.BLOCK, "; ".join(b.detail for b in blockers), signals)
 
-    return DecisionResponse(
-        request_id=req.request_id,
-        decision=decision,
-        reason=reason,
-        signals=signals,
-    )
+    # Stage 4 risk wrapper: behavior (discounted by explicit intent), device posture, then the LLM
+    k = explicitness(req)
+    signals += [_discount(check(req), k) for check in BEHAVIOR_CHECKS + STAGE4_RISK]
+    if _score(signals) < REAUTH_THRESHOLD:             # only pay for the model when it can matter
+        signals.append(check_item_match(req))
+
+    if _score(signals) >= REAUTH_THRESHOLD:
+        reason = "; ".join(s.detail for s in signals if s.triggered)
+        return _respond(req, Decision.REAUTH, reason, signals)
+    return _respond(req, Decision.APPROVE, "no signals triggered", signals)
