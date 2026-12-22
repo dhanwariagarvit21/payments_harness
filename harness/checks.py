@@ -2,6 +2,7 @@ from harness.schemas import PurchaseRequest, Signal
 from collections import Counter
 from datetime import timedelta
 from harness import db
+from harness.textutil import tokens
 
 def check_price_limit(req: PurchaseRequest) -> Signal:
     limit = req.mandate.max_per_purchase
@@ -35,7 +36,7 @@ def check_new_item(req: PurchaseRequest) -> Signal:
     rows = db.category_rows(req.user_id, req.category)
     if not rows:
         return Signal(name="new_category", triggered=True, weight=1.0,
-                      detail=f"user has never bought anything in '{req.category}'")
+                       detail=f"user has never bought anything in '{req.category}'")
     if not any(r["item"] == req.item for r in rows):
         return Signal(name="new_item", triggered=True, weight=0.5,
                       detail=f"'{req.item}' is new, but the category is familiar")
@@ -67,18 +68,20 @@ def check_quantity_drop(req: PurchaseRequest) -> Signal:
 
 
 def check_frequency(req: PurchaseRequest) -> Signal:
-    if getattr(req, "perishable", False):
+    if req.perishable:
         return Signal(name="purchase_frequency", triggered=False, weight=0.0,
                       detail="perishable: frequent buying is normal")
     rows = db.category_rows(req.user_id, req.category)
-    if not rows:
-        return Signal(name="purchase_frequency", triggered=False, weight=0.0, detail="no history")
-    per_month = Counter(r["ts"][:7] for r in rows)       # purchases per month
+    if len(rows) < 3:
+        return Signal(name="purchase_frequency", triggered=False, weight=0.0,
+                      detail="not enough history to judge how often this user buys")
+    per_month = Counter(r["ts"][:7] for r in rows)
     typical = sum(per_month.values()) / len(per_month)
     since = (req.timestamp - timedelta(days=30)).date().isoformat()
     recent = sum(1 for r in rows if r["ts"] >= since)
     return Signal(name="purchase_frequency", triggered=recent + 1 > 1.5 * typical, weight=1.0,
-                  detail=f"{recent} in last 30 days, typical {typical:.1f} per month")
+                  detail=f"this would be purchase number {recent + 1} in the last 30 days, but this user "
+                         f"normally buys about {typical:.1f} per month in this category")
 def check_budget(req: PurchaseRequest) -> Signal:
     mandate_id = getattr(req.mandate, "mandate_id", "default")
     spent = db.mandate_spent(mandate_id)
@@ -99,3 +102,18 @@ def check_rarity(req: PurchaseRequest) -> Signal:
     share = buyers / total
     return Signal(name="rare_item", triggered=share < RARE_SHARE, weight=0.5,
                   detail=f"{buyers} of {total} pooled users ({share:.1%}) have bought '{req.item}'")
+def check_allowed_item(req: PurchaseRequest) -> Signal:
+    allowed = req.mandate.allowed_items
+    if not allowed:
+        return Signal(name="item_not_in_mandate", triggered=False, weight=0.0,
+                      detail="mandate has no item list")
+    wanted = tokens(req.item)
+    for a in allowed:
+        if a.category == req.category and tokens(a.name) <= wanted:
+            unit = req.price / req.quantity
+            over = req.quantity > a.quantity or unit > a.max_unit_price
+            return Signal(name="item_not_in_mandate", triggered=over, weight=1.0,
+                          detail=f"{req.quantity} at {unit:g} each vs mandate: up to {a.quantity} "
+                                 f"at {a.max_unit_price:g} each")
+    return Signal(name="item_not_in_mandate", triggered=True, weight=1.0,
+                  detail=f"'{req.item}' is not on the mandate's item list")

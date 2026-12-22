@@ -19,6 +19,9 @@ def init_db(reset: bool = False):
                       "intakes", "mandates"):
             conn.execute(f"DROP TABLE IF EXISTS {table}")
     for statement in (
+        """CREATE TABLE IF NOT EXISTS ledger (
+            id INTEGER PRIMARY KEY, mandate_id TEXT, request_id TEXT, amount REAL,
+            status TEXT DEFAULT 'reserved', created TEXT)""",
         """CREATE TABLE IF NOT EXISTS purchases (
             id INTEGER PRIMARY KEY, user_id TEXT, item TEXT, category TEXT,
             quantity INTEGER, perishable INTEGER, price REAL, ts TEXT, request_id TEXT)""",
@@ -91,10 +94,33 @@ def category_rows(user_id, category):
 # ---- budget reservations (the harness holds no funds; this is a promise-to-spend counter)
 def record_spend(mandate_id, request_id, amount):
     conn = _connect()
-    conn.execute("INSERT INTO ledger (mandate_id, request_id, amount, status) VALUES (?, ?, ?, 'reserved')",
-                 (mandate_id, request_id, amount))
+    conn.execute("INSERT INTO ledger (mandate_id, request_id, amount, status, created) "
+                 "VALUES (?, ?, ?, 'reserved', ?)",
+                 (mandate_id, request_id, amount, datetime.now().isoformat()))
     conn.commit()
     conn.close()
+
+
+def ledger_status(request_id):
+    conn = _connect()
+    row = conn.execute("SELECT status FROM ledger WHERE request_id = ?", (request_id,)).fetchone()
+    conn.close()
+    return row["status"] if row else None
+
+
+def expire_unpaid(cutoff_iso):
+    """Release reservations whose clearance has lapsed without a payment report."""
+    conn = _connect()
+    ids = [r["request_id"] for r in conn.execute(
+        "SELECT request_id FROM ledger WHERE status = 'reserved' AND created < ?", (cutoff_iso,)).fetchall()]
+    for rid in ids:
+        conn.execute("UPDATE ledger SET status = 'released' WHERE request_id = ?", (rid,))
+        conn.execute("DELETE FROM purchases WHERE request_id = ?", (rid,))
+    conn.commit()
+    conn.close()
+    for rid in ids:
+        add_event(rid, "expired", "NO_PAYMENT_REPORTED")
+    return ids
 
 
 def _set_ledger_status(request_id, status):

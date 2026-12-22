@@ -36,6 +36,21 @@ In a second terminal (venv active):
 python -m scripts.demo
 ```
 
+To run the Anthropic-backed agent scenarios instead:
+
+```powershell
+$env:ANTHROPIC_API_KEY = "your-api-key"
+python -m scripts.agents_run
+```
+
+Run the command from the project root. Start the FastAPI server in another
+terminal first; `agents_run` sends requests to `http://127.0.0.1:8000`. You can
+pass scenario names to run only selected cases, for example:
+
+```powershell
+python -m scripts.agents_run ultra_specific injection
+```
+
 ## Tests
 
 ```powershell

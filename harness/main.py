@@ -34,16 +34,20 @@ def _card_data_block(req: PurchaseRequest) -> DecisionResponse:
 
 @app.post("/evaluate", response_model=DecisionResponse)
 def evaluate(raw: PurchaseRequest):
-    req, card_data_found = sanitize_request(raw)          # nothing downstream ever sees card data
+    req, card_data_found = sanitize_request(raw)          
     fingerprint = hashlib.sha256(req.model_dump_json().encode()).hexdigest()
-    with _lock:                                           # one request at a time: no races
+    with _lock:                                          
+        db.expire_unpaid((datetime.now() - timedelta(seconds=audit.CLEARANCE_SECONDS + 60)).isoformat())
         stored = db.get_response(req.request_id)
         if stored is not None:
             if stored["fingerprint"] != fingerprint:
                 raise HTTPException(status_code=409,
                                     detail="request_id was already used for a different request")
             again = DecisionResponse.model_validate_json(stored["response_json"])
-            if again.decision == Decision.APPROVE:        # clearances expire, so a retry gets a fresh one
+            if again.decision == Decision.APPROVE:
+                if db.ledger_status(req.request_id) == "released":
+                    raise HTTPException(status_code=409,
+                                        detail="this approval expired or the payment failed; submit a new request")
                 again = again.model_copy(update={"clearance": audit.issue_clearance(req)})
             return again
 
@@ -73,6 +77,8 @@ def report(r: PaymentReport):
     """The agent tells the harness what the licensed PA did. The harness only records and guards the trail."""
     with _lock:
         stored = db.get_response(r.request_id)
+        if db.ledger_status(r.request_id) == "released":
+            raise HTTPException(status_code=409, detail="this approval expired")
         if stored is None:
             raise HTTPException(status_code=404, detail="unknown request_id")
         if json.loads(stored["response_json"])["decision"] != "approve":
