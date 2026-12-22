@@ -1,3 +1,11 @@
+import os
+
+# The harness fails closed outside dev/test (signing key, data region, demo
+# PAs), so declare the test environment before importing the app.
+os.environ.setdefault("HARNESS_ENV", "test")
+os.environ.setdefault("HARNESS_DATA_REGION", "IN")
+os.environ.setdefault("HARNESS_SIGNING_KEY", "test-signing-key")
+
 import pytest
 from fastapi.testclient import TestClient
 

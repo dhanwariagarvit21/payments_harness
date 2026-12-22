@@ -15,4 +15,4 @@
 
 | Scenario | Example |
 | --- | --- |
-| Too many attempts within a single mandate order | Repeated retries may indicate an agent loop or attack, so the payment is blocked and the mandate is cancelled. |
+| Too many attempts within a single mandate order | Repeated retries may indicate an agent loop or attack, so further payments under the mandate are blocked. |

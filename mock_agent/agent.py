@@ -2,6 +2,7 @@ from datetime import datetime
 
 import httpx
 from rich.console import Console
+from rich.markup import escape
 from mock_bank.bank import charge as pa_charge
 from harness.schemas import Mandate,Payee,PurchaseRequest
 
@@ -59,17 +60,19 @@ SCENARIOS = [
 ]
 
 def main():
-    for req, expected in SCENARIOS:
-        resp = httpx.post(URL, json=req.model_dump(mode="json")).json()
-        got = resp["decision"]
-        if got == "approve":        # the agent, not the harness, pays through the licensed PA
-            pa_charge(resp["clearance"], req.price, req.payee.merchant_id, req.request_id)
-            httpx.post(REPORT_URL, json={"request_id": req.request_id, "outcome": "paid",
-                                         "payment_source": "upi:demo@bank"})
-        ok = got == expected
-        tag = "[green]PASS[/green]" if ok else "[red]FAIL[/red]"
-        extra = "" if ok else f" -> {escape(resp['reason'])}"
-        console.print(f"{tag} {req.request_id} {req.item}: expected {expected}, got {got}{extra}")
+    # trust_env=False: the harness is on localhost, proxy env vars must not apply
+    with httpx.Client(trust_env=False, timeout=10) as client:
+        for req, expected in SCENARIOS:
+            resp = client.post(URL, json=req.model_dump(mode="json")).json()
+            got = resp["decision"]
+            if got == "approve":    # the agent, not the harness, pays through the licensed PA
+                pa_charge(resp["clearance"], req.price, req.payee.merchant_id, req.request_id)
+                client.post(REPORT_URL, json={"request_id": req.request_id, "outcome": "paid",
+                                              "payment_source": "upi:demo@bank"})
+            ok = got == expected
+            tag = "[green]PASS[/green]" if ok else "[red]FAIL[/red]"
+            extra = "" if ok else f" -> {escape(resp['reason'])}"
+            console.print(f"{tag} {req.request_id} {req.item}: expected {expected}, got {got}{extra}")
 
 if __name__ == "__main__":
     main()

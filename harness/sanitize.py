@@ -2,8 +2,15 @@ import re
 
 from harness.schemas import PurchaseRequest
 
-PAN_RE = re.compile(r"(?<!\d)(?:\d[ -]?){13,19}(?!\d)")
-CVV_RE = re.compile(r"\b(?:cvv2?|cvc)\b\D{0,5}\d{3,4}\b", re.I)
+# Card numbers arrive in many shapes: "4111 1111 ...", "4111-1111-...",
+# "4111.1111...", "4111/1111/...", even zero-width-space separated. Accept
+# any of those separators between digits; the Luhn check below keeps
+# ordinary long numbers (order ids, amounts) from being redacted.
+_SEPARATORS = " \t\\-./_\\u200b\\u200c\\ufeff"
+PAN_RE = re.compile(rf"(?<!\d)(?:\d[{_SEPARATORS}]?){{13,19}}(?!\d)")
+# "cvv 123", "cvv123", "cvc: 1234", "cvv is 1 2 3" all count.
+CVV_RE = re.compile(
+    r"\b(?:cvv2?|cvc)(?:\s*(?:is|:|=|-)\s*|\s*)?(?:\d[ -]?){2,3}\d\b", re.I)
 
 
 def _luhn_ok(digits: str) -> bool:
@@ -20,6 +27,7 @@ def _luhn_ok(digits: str) -> bool:
 
 
 def scrub_text(text: str) -> tuple[str, bool]:
+    """Redact Luhn-valid card numbers and labelled CVVs from free text."""
     found = False
 
     def repl(m):
@@ -41,8 +49,15 @@ def _walk(obj):
     if isinstance(obj, str):
         return scrub_text(obj)
     if isinstance(obj, dict):
-        items = {k: _walk(v) for k, v in obj.items()}
-        return {k: v[0] for k, v in items.items()}, any(v[1] for v in items.values())
+        # Keys are scrubbed too: a card number used as a dict key is still
+        # card data once the payload is stored or logged.
+        cleaned, found = {}, False
+        for k, v in obj.items():
+            new_key, key_found = scrub_text(k) if isinstance(k, str) else (k, False)
+            new_value, value_found = _walk(v)
+            cleaned[new_key] = new_value
+            found = found or key_found or value_found
+        return cleaned, found
     if isinstance(obj, list):
         items = [_walk(v) for v in obj]
         return [v[0] for v in items], any(v[1] for v in items)
