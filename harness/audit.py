@@ -4,18 +4,33 @@ import hmac
 import json
 import os
 import time
+import uuid
+import warnings
 from datetime import datetime
 
 from harness import db
+from harness.config import is_dev_env
 
 GENESIS = "0" * 64
 CLEARANCE_SECONDS = 600
+_DEV_KEY = "dev-only-key-change-me"
+_dev_key_warned = False
 
 
 def assert_india_region() -> None:
-    """A deployment guard, not proof: set HARNESS_DATA_REGION=IN only on India-hosted infrastructure."""
-    if os.environ.get("HARNESS_DATA_REGION", "IN") != "IN":
-        raise RuntimeError("Audit data must stay on India-hosted infrastructure (HARNESS_DATA_REGION=IN).")
+    """A deployment guard, not proof: set HARNESS_DATA_REGION=IN only on
+    India-hosted infrastructure. Unset fails closed outside dev/test —
+    silently assuming "IN" would make the guard meaningless."""
+    region = os.environ.get("HARNESS_DATA_REGION")
+    if region == "IN":
+        return
+    if region is None and is_dev_env():
+        warnings.warn("HARNESS_DATA_REGION is not set; allowed only because "
+                      "HARNESS_ENV is a dev/test environment.", stacklevel=2)
+        return
+    raise RuntimeError(
+        "Audit data must stay on India-hosted infrastructure: set "
+        "HARNESS_DATA_REGION=IN (or HARNESS_ENV=development for a local demo).")
 
 
 def append(req, result) -> str:
@@ -59,13 +74,34 @@ def verify_chain() -> tuple[bool, int | None]:
 
 
 def _key() -> bytes:
-    # Demo only: a shared secret. In production use public-key signatures so a PA can verify but never forge.
-    return os.environ.get("HARNESS_SIGNING_KEY", "dev-only-key-change-me").encode()
+    # A shared secret. In production use public-key signatures so a PA can
+    # verify but never forge. The known dev key is only usable when
+    # HARNESS_ENV explicitly says dev/test; otherwise anyone who read this
+    # repo could forge clearances against a deployment that forgot the env var.
+    key = os.environ.get("HARNESS_SIGNING_KEY")
+    if key:
+        return key.encode()
+    if is_dev_env():
+        global _dev_key_warned
+        if not _dev_key_warned:
+            _dev_key_warned = True
+            warnings.warn("HARNESS_SIGNING_KEY is not set; using the known dev key. "
+                          "Never do this outside a local demo.", stacklevel=2)
+        return _DEV_KEY.encode()
+    raise RuntimeError(
+        "HARNESS_SIGNING_KEY must be set (or HARNESS_ENV=development for a local demo).")
+
+
+def assert_signing_configured() -> None:
+    """Fail at startup, not on the first approved purchase."""
+    _key()
 
 
 def issue_clearance(req) -> str:
     claims = {"rid": req.request_id, "mid": req.payee.merchant_id, "amt": req.price,
-              "mandate": req.mandate.mandate_id, "exp": int(time.time()) + CLEARANCE_SECONDS}
+              "mandate": req.mandate.mandate_id, "pa": req.payee.pa_id,
+              "uid": req.user_id, "jti": uuid.uuid4().hex,
+              "iat": int(time.time()), "exp": int(time.time()) + CLEARANCE_SECONDS}
     body = base64.urlsafe_b64encode(json.dumps(claims, sort_keys=True).encode()).decode()
     return f"{body}.{hmac.new(_key(), body.encode(), hashlib.sha256).hexdigest()}"
 

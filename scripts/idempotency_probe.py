@@ -2,22 +2,33 @@ import os
 import tempfile
 import threading
 
+# The harness fails closed outside dev/test; this probe is a local demo.
+os.environ.setdefault("HARNESS_ENV", "test")
+os.environ.setdefault("HARNESS_DATA_REGION", "IN")
+os.environ.setdefault("HARNESS_SIGNING_KEY", "probe-signing-key")
+os.environ.setdefault("HARNESS_DB_PATH",
+                      os.path.join(tempfile.mkdtemp(), "probe.db"))
+
 import harness.main as main
-from harness import db
+from harness import audit, db
 from tests.conftest import HISTORY
 from tests.helpers import make_mandate, make_request
 
-charges = []
-_real_charge = main.charge
-main.charge = lambda user, amount, rid: (charges.append(rid), _real_charge(user, amount, rid))[1]
+# Count clearances issued: the harness never charges anyone, so "at most one
+# authorisation" is measured in ledger rows below, not bank charges.
+clearances = []
+_real_issue = audit.issue_clearance
+audit.issue_clearance = lambda req: (clearances.append(req.request_id),
+                                     _real_issue(req))[1]
 
 
 def fresh():
     db.DB_PATH = os.path.join(tempfile.mkdtemp(), "idem.db")
     db.init_db(reset=True)
+    db.add_authorised_pa('pa-test')
     for item, cat, qty, per, price, ts in HISTORY:
         db.insert_purchase("u1", item, cat, qty, per, price, ts)
-    charges.clear()
+    clearances.clear()
 
 
 def n(sql, args=()):
@@ -51,7 +62,7 @@ def run_threads(fns):
 def report(title, decisions, rid, item):
     print(f"\n{title}")
     print(f"  decisions         : {decisions}      (want: all identical)")
-    print(f"  bank charges      : {len(charges)}      (want: at most 1)")
+    print(f"  clearances issued : {len(clearances)}      (fresh one per retry is OK; spend is reserved once)")
     print(f"  purchases rows    : {n('SELECT COUNT(*) FROM purchases WHERE item = ?', (item,))}      (want: at most 1)")
     print(f"  ledger rows       : {n('SELECT COUNT(*) FROM ledger WHERE request_id = ?', (rid,))}      (want: at most 1)")
     print(f"  attempts rows     : {n('SELECT COUNT(*) FROM attempts WHERE request_id = ?', (rid,))}      (want: exactly 1)")

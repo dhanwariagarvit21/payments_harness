@@ -1,15 +1,11 @@
-from fastapi import FastAPI
-from pydantic import BaseModel
+"""Run the real harness app under a demo name:
 
-app = FastAPI()
+    HARNESS_ENV=development uvicorn scripts.api_demo:app --reload
 
+This used to be a toy approve-everything endpoint. It now re-exports the
+actual decision layer, so nothing in this repo approves purchases without
+the mandate checks.
+"""
+from harness.main import app
 
-class PurchaseRequest(BaseModel):
-    user_id: str
-    item: str
-    price: float
-
-
-@app.post("/evaluate")
-def evaluate(req: PurchaseRequest):
-    return {"decision": "approve", "reason": f"{req.item} looks fine"}
+__all__ = ["app"]

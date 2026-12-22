@@ -137,8 +137,10 @@ def test_refunds_must_return_to_the_original_source(client):
     assert report(client, request_id="s14", outcome="paid", payment_source="upi:a@bank").status_code == 200
     assert report(client, request_id="s14", outcome="refunded", refund_to="upi:other@bank").status_code == 409
     assert report(client, request_id="s14", outcome="refunded", refund_to="upi:a@bank").status_code == 200
+    # Intentional behaviour change: "refunded" is terminal, so a second refund
+    # report is rejected even with payer_opted_alternate set.
     assert report(client, request_id="s14", outcome="refunded", refund_to="upi:other@bank",
-                  payer_opted_alternate=True).status_code == 200
+                  payer_opted_alternate=True).status_code == 409
 
 
 def test_only_approved_requests_can_be_reported(client):

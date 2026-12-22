@@ -5,6 +5,7 @@ from datetime import datetime, timedelta
 
 from pydantic import BaseModel
 
+from harness import llm_budget
 from harness.schemas import AllowedItem, Mandate
 from harness.textutil import numbers_in, tokens
 
@@ -54,6 +55,7 @@ def anthropic_extract(text: str) -> str:
     client = anthropic.Anthropic(timeout=15, max_retries=0)
     msg = client.messages.create(model=MODEL, max_tokens=800, system=SYSTEM_PROMPT,
                                  messages=[{"role": "user", "content": json.dumps({"request": text})}])
+    anthropic_extract.last_usage = msg.usage  # assess() records it against the daily cap
     return msg.content[0].text
 
 
@@ -122,9 +124,21 @@ def assess(text: str) -> IntakeResult:
     if questions:
         return IntakeResult(status="needs_clarification", questions=questions)
     try:
+        llm_budget.check_allowed()
+    except llm_budget.BudgetExceeded:                   # fail closed: no uncapped LLM spend
+        return IntakeResult(status="needs_clarification",
+                            questions=["I've hit today's limit for reading requests. "
+                                       "Please try again tomorrow."])
+    try:
         raw = extract(text)
-        draft = Draft.model_validate_json(raw[raw.find("{"): raw.rfind("}") + 1])
     except Exception:                                   # fail closed: no authority from a failed read
+        llm_budget.record(MODEL)
+        return IntakeResult(status="needs_clarification",
+                            questions=["I couldn't read that reliably. " + ASK_FOR_DETAIL])
+    llm_budget.record(MODEL, getattr(extract, "last_usage", None))
+    try:
+        draft = Draft.model_validate_json(raw[raw.find("{"): raw.rfind("}") + 1])
+    except Exception:
         return IntakeResult(status="needs_clarification",
                             questions=["I couldn't read that reliably. " + ASK_FOR_DETAIL])
     questions = completeness(draft, text)

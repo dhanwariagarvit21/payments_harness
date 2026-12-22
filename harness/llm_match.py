@@ -3,7 +3,7 @@ import os
 
 from pydantic import BaseModel, Field
 
-from harness import db
+from harness import db, llm_budget
 from harness.schemas import PurchaseRequest, Signal
 
 MATCH_THRESHOLD = 0.4
@@ -33,6 +33,7 @@ def anthropic_ask(query: str, item: str) -> str:
         system=SYSTEM_PROMPT,
         messages=[{"role": "user", "content": json.dumps({"user_query": query, "item": item})}],
     )
+    anthropic_ask.last_usage = msg.usage      # check_item_match records it against the daily cap
     return msg.content[0].text
 
 
@@ -58,7 +59,18 @@ def check_item_match(req: PurchaseRequest) -> Signal:
         answer = None
         for _attempt in range(2):                    # first try plus one retry
             try:
-                answer = _parse(ask(req.user_query, req.item))
+                llm_budget.check_allowed()
+            except llm_budget.BudgetExceeded:
+                return Signal(name="item_match_unverified", triggered=True, weight=0.5,
+                              detail="daily LLM call cap reached; item not verified against the query")
+            try:
+                raw = ask(req.user_query, req.item)
+            except Exception:
+                llm_budget.record(MODEL)             # a failed attempt still counts against the cap
+                continue
+            llm_budget.record(MODEL, getattr(ask, "last_usage", None))
+            try:
+                answer = _parse(raw)
                 break
             except Exception:
                 continue

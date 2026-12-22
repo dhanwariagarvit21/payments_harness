@@ -1,10 +1,13 @@
+"""Seed u1's purchase history for the demo.
+
+Safe to re-run and safe to run in any order with gen_pool: it replaces only
+u1's history rows and never resets the database (an earlier version reset
+everything, silently wiping the pooled purchases gen_pool had generated).
+"""
 from harness import db
 
-db.init_db(reset=True)
-db.add_authorised_pa("pa-demo")
-
 # (item, category, quantity, perishable, price, date)
-history = [
+HISTORY = [
     ("Body wash", "toiletries", 4, False, 20, "2026-06-05"),
     ("Body wash", "toiletries", 4, False, 20, "2026-07-05"),
     ("Body wash", "toiletries", 4, False, 20, "2026-08-05"),
@@ -15,7 +18,16 @@ history = [
     ("Milk", "groceries", 2, True, 3, "2026-11-12"),
     ("Milk", "groceries", 2, True, 3, "2026-11-19"),
 ]
-for item, cat, qty, per, price, ts in history:
-    db.insert_purchase("u1", item, cat, qty, per, price, ts)
 
-print(f"seeded {len(history)} purchases for u1")
+
+def main():
+    db.init_db()
+    db.add_authorised_pa("pa-demo")
+    db.delete_user_purchases("u1")          # re-running must not duplicate history
+    for item, cat, qty, per, price, ts in HISTORY:
+        db.insert_purchase("u1", item, cat, qty, per, price, ts)
+    print(f"seeded {len(HISTORY)} purchases for u1")
+
+
+if __name__ == "__main__":
+    main()

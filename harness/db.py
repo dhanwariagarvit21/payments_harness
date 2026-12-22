@@ -1,7 +1,10 @@
+import os
 import sqlite3
 from datetime import datetime
 
-DB_PATH = "harness.db"
+from harness.config import is_dev_env
+
+DB_PATH = os.environ.get("HARNESS_DB_PATH", "harness.db")
 
 
 def _connect():
@@ -51,8 +54,11 @@ def init_db(reset: bool = False):
             payload_json TEXT, prev_hash TEXT, hash TEXT)""",
     ):
         conn.execute(statement)
-    conn.execute("INSERT OR IGNORE INTO authorised_pas (pa_id) VALUES ('pa-test')")
-    conn.execute("INSERT OR IGNORE INTO authorised_pas (pa_id) VALUES ('pa-demo')")
+    # Demo aggregators are seeded only in dev/test (or on explicit opt-in):
+    # a production database must never treat "pa-demo" as authorised.
+    if is_dev_env() or os.environ.get("HARNESS_SEED_DEMO_PAS") == "1":
+        conn.execute("INSERT OR IGNORE INTO authorised_pas (pa_id) VALUES ('pa-test')")
+        conn.execute("INSERT OR IGNORE INTO authorised_pas (pa_id) VALUES ('pa-demo')")
     conn.commit()
     conn.close()
 
@@ -277,8 +283,11 @@ def is_authorised_pa(pa_id):
 
 
 def set_payment(request_id, source):
+    # Plain INSERT, never REPLACE: the recorded payment source is the anchor
+    # refunds are locked to, so it must be write-once. A second "paid" report
+    # raises IntegrityError instead of silently overwriting the source.
     conn = _connect()
-    conn.execute("INSERT OR REPLACE INTO payments (request_id, source, status) VALUES (?, ?, 'paid')",
+    conn.execute("INSERT INTO payments (request_id, source, status) VALUES (?, ?, 'paid')",
                  (request_id, source))
     conn.commit()
     conn.close()
@@ -289,6 +298,23 @@ def get_payment_source(request_id):
     row = conn.execute("SELECT source FROM payments WHERE request_id = ?", (request_id,)).fetchone()
     conn.close()
     return row["source"] if row else None
+
+
+def events_for(request_id):
+    """Report outcomes recorded for a request, oldest first. The /report
+    state machine and clearance-reissue guard are derived from this trail."""
+    conn = _connect()
+    rows = conn.execute("SELECT kind FROM events WHERE request_id = ? ORDER BY id",
+                        (request_id,)).fetchall()
+    conn.close()
+    return [row["kind"] for row in rows]
+
+
+def delete_user_purchases(user_id):
+    conn = _connect()
+    conn.execute("DELETE FROM purchases WHERE user_id = ?", (user_id,))
+    conn.commit()
+    conn.close()
 
 
 def add_event(request_id, kind, reason_code=None, detail=None, tat_deadline=None):
@@ -309,3 +335,12 @@ def overdue_failures(now_iso):
         (now_iso,)).fetchall()
     conn.close()
     return rows
+
+def failed_was_debited(request_id):
+    """True if a failed report said money was debited (so a refund is owed)."""
+    conn = _connect()
+    row = conn.execute(
+        "SELECT 1 FROM events WHERE request_id = ? AND kind = 'failed' "
+        "AND tat_deadline IS NOT NULL", (request_id,)).fetchone()
+    conn.close()
+    return row is not None
